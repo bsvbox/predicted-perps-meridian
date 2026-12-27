@@ -1,7 +1,10 @@
 """Meridian Perp Momentum: live crypto-perps bot for predicted.gg.
 
 Strategy (MPPM gamma=10, eight UTC daily splits):
-- Universe: 18 liquid Hyperliquid USD perpetuals, long and short.
+- Universe: the 7 USD perpetuals predicted.gg actually lists (BTC, ETH, SOL,
+  XRP, HYPE, NEAR, ZEC on Hyperliquid), long and short. An earlier draft
+  assumed 18; the venue refused the rest as unknown_symbol, so the list is
+  exactly the venue list, with each symbol qty rounded to its increment.
 - Signal: volatility-normalised multi-horizon mean reversion (fade 6h/24h/72h
   hourly moves from Hyperliquid's public API; predicted.gg serves no quotes).
   A 14-day walk-forward check before the race showed momentum losing at every
@@ -37,10 +40,11 @@ from urllib.request import Request, urlopen
 API = os.environ.get("PREDICTED_API_URL", "https://api.predicted.gg").rstrip("/")
 HL = "https://api.hyperliquid.xyz/info"
 UA = {"User-Agent": "meridian-perp-momentum", "Accept": "application/json"}
-COINS = ["BTC", "ETH", "SOL", "XRP", "DOGE", "ADA", "LINK", "AVAX", "SUI",
-         "HYPE", "BNB", "LTC", "NEAR", "ARB", "OP", "INJ", "AAVE", "UNI"]
+COINS = ["BTC", "ETH", "SOL", "XRP", "HYPE", "NEAR", "ZEC"]
+QTY_INCREMENT = {"BTC": 0.00001, "ETH": 0.0001, "SOL": 0.01, "XRP": 1.0,
+                 "HYPE": 0.01, "NEAR": 0.1, "ZEC": 0.01}
 GROSS_CAP = 1.20
-PER_CAP = 0.20
+PER_CAP = 0.24
 DEADBAND = 0.25
 MIN_DELTA_FRAC = 0.02
 DAY_PROFIT_LOCK = 0.012
@@ -57,11 +61,18 @@ def http_json(url, key=None, payload=None, timeout=30):
         headers["Content-Type"] = "application/json"
     req = Request(url, data=data, headers=headers,
                   method="POST" if data else "GET")
-    try:
-        with urlopen(req, timeout=timeout) as resp:
-            return json.loads(resp.read().decode())
-    except HTTPError as exc:
-        raise RuntimeError(f"HTTP {exc.code} {url}: {exc.read().decode(errors='replace')[:300]}") from exc
+    for attempt in range(3):
+        try:
+            with urlopen(req, timeout=timeout) as resp:
+                return json.loads(resp.read().decode())
+        except HTTPError as exc:
+            raise RuntimeError(f"HTTP {exc.code} {url}: {exc.read().decode(errors='replace')[:300]}") from exc
+        except Exception:
+            # predicted.gg drops connections; an order retry reuses the same
+            # client_order_id, which is its idempotency key, so it is safe.
+            if attempt == 2:
+                raise
+            time.sleep(2 * (attempt + 1))
 
 
 def hourly_closes(coin, hours=100):
@@ -175,14 +186,15 @@ def main():
         # only when it reduces, and predicted.gg caps opens, not closes.
         if (delta > 0) == (goal[coin] > 0) or current == 0:
             delta = max(-PER_CAP * equity, min(PER_CAP * equity, delta))
-        qty = abs(delta) / price
+        inc = QTY_INCREMENT[coin]
+        qty = math.floor(abs(delta) / price / inc) * inc
         if qty <= 0:
             continue
         state["n"] += 1
         order = {"client_order_id": f"mf1.{commit8}.{state['n']}",
                  "symbol": symbol, "asset_class": "crypto",
                  "side": "buy" if delta > 0 else "sell", "type": "market",
-                 "qty": f"{qty:.6f}", "time_in_force": "gtc"}
+                 "qty": f"{qty:.5f}".rstrip("0").rstrip("."), "time_in_force": "gtc"}
         try:
             res = http_json(f"{API}/v1/orders", key, order)
             status = (res.get("order") or {}).get("status", "accepted")
