@@ -59,9 +59,9 @@ def http_json(url, key=None, payload=None, timeout=30):
     data = json.dumps(payload).encode() if payload is not None else None
     if data:
         headers["Content-Type"] = "application/json"
-    req = Request(url, data=data, headers=headers,
-                  method="POST" if data else "GET")
-    for attempt in range(3):
+    for attempt in range(5):
+        req = Request(url, data=data, headers=headers,
+                      method="POST" if data else "GET")
         try:
             with urlopen(req, timeout=timeout) as resp:
                 return json.loads(resp.read().decode())
@@ -70,7 +70,7 @@ def http_json(url, key=None, payload=None, timeout=30):
         except Exception:
             # predicted.gg drops connections; an order retry reuses the same
             # client_order_id, which is its idempotency key, so it is safe.
-            if attempt == 2:
+            if attempt == 4:
                 raise
             time.sleep(2 * (attempt + 1))
 
